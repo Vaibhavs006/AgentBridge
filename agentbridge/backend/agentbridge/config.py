@@ -37,6 +37,9 @@ class Settings:
     max_prompt_slice_chars: int
     llm_timeout_seconds: int
     clone_timeout_seconds: int
+    max_llm_batches: int = 20
+    gemini_fallback_model: str | None = None
+    labels_dir: Path = PROJECT_DIR / "eval" / "labels"
 
 
 def get_settings() -> Settings:
@@ -46,11 +49,13 @@ def get_settings() -> Settings:
     data_dir = Path(os.getenv("DATA_DIR") or (PROJECT_DIR / "data")).resolve()
     return Settings(
         gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
-        gemini_model=os.getenv("GEMINI_MODEL") or "gemini-2.5-flash",
+        gemini_model=os.getenv("GEMINI_MODEL") or "gemini-3.5-flash",
         complexity_threshold=_int_env("COMPLEXITY_THRESHOLD", 20),
         data_dir=data_dir,
         max_slice_chars=_int_env("MAX_SLICE_CHARS", 6_000),
         max_prompt_slice_chars=_int_env("MAX_PROMPT_SLICE_CHARS", 60_000),
         llm_timeout_seconds=_int_env("LLM_TIMEOUT_SECONDS", 90),
         clone_timeout_seconds=_int_env("CLONE_TIMEOUT_SECONDS", 300),
+        max_llm_batches=_int_env("MAX_LLM_BATCHES", 20),
+        gemini_fallback_model=os.getenv("GEMINI_FALLBACK_MODEL", "gemini-flash-lite-latest").strip() or None,
     )
