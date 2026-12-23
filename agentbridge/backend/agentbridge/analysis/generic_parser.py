@@ -61,6 +61,8 @@ SPECS: dict[str, Spec] = {
                    _s("class_declaration struct_declaration interface_declaration record_declaration"),
                    _s("invocation_expression"), _s("using_directive")),
     "c": Spec("tree_sitter_c", _s("function_definition"), _s(_C_DECISIONS), imports=_s("preproc_include")),
+    "cpp": Spec("tree_sitter_cpp", _s("function_definition"), _s(_C_DECISIONS), _s("class_specifier struct_specifier"),
+                imports=_s("preproc_include")),
 }
 GENERIC_LANGUAGES = frozenset(SPECS)
 
