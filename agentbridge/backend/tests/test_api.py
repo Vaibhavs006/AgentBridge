@@ -33,6 +33,7 @@ def test_full_flow_on_fixture(client, sample_root) -> None:
             break
         time.sleep(0.05)
     assert report["status"] == "completed", report.get("error")
+    assert report["stage"] == "score"
     assert report["source_unchanged"] is True
     assert report["stats"]["python_files"] == 5
     assert report["stats"]["candidates"] == 2
