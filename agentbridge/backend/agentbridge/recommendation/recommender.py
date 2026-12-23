@@ -16,6 +16,7 @@ from agentbridge.recommendation.llm_client import (
     SYSTEM_INSTRUCTIONS,
     LLMClient,
     LLMError,
+    LLMQuotaError,
     LLMRecommendation,
     build_prompt,
 )
@@ -36,6 +37,7 @@ class PlaybookEntry(BaseModel):
     qualname: str
     file: str
     lineno: int
+    language: str = "python"
     signature: str
     complexity: int
     risk_level: str
@@ -54,6 +56,8 @@ class PlaybookEntry(BaseModel):
     confidence: float | None = None          # only set by the LLM; heuristics do not claim a confidence
     llm_agrees_with_heuristic: bool | None = None
     slice_sent_to_llm: bool = False
+    by_backup: bool = False                  # reviewed by the smaller backup model; worth a second look
+    reviewed_by: str | None = None           # model that reviewed this function, if any
 
 
 class Playbook(BaseModel):
@@ -68,6 +72,8 @@ class Playbook(BaseModel):
     entries: list[PlaybookEntry] = Field(default_factory=list)
     framework_counts: dict[str, int] = Field(default_factory=dict)
     llm_usage: dict = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    quota_resets_at: str | None = None       # set when a daily LLM quota stopped this run
 
 
 def _flag_name(a: Assessment) -> str:
@@ -109,8 +115,13 @@ def heuristic_steps(a: Assessment) -> list[str]:
 
 
 class Recommender:
-    def __init__(self, llm: LLMClient | None) -> None:
+    def __init__(self, llm: LLMClient | None, max_batch_chars: int = 60_000, max_batches: int = 20,
+                 backup: LLMClient | None = None) -> None:
         self.llm = llm
+        self.backup = backup            # takes over when the main model has no daily quota left
+        self.reviewers: dict[str, str] = {}
+        self.max_batch_chars = max_batch_chars
+        self.max_batches = max_batches
 
     @staticmethod
     def _context(c: Assessment) -> dict:
@@ -121,7 +132,7 @@ class Recommender:
 
     def _heuristic_entry(self, c: Assessment, sent: bool) -> PlaybookEntry:
         return PlaybookEntry(
-            function_id=c.function_id, qualname=c.qualname, file=c.file, lineno=c.lineno, signature=c.signature,
+            function_id=c.function_id, qualname=c.qualname, file=c.file, lineno=c.lineno, language=c.language, signature=c.signature,
             complexity=c.complexity, risk_level=c.risk_level, risk_reasons=c.risk_reasons,
             heuristic_score=c.score, heuristic_signals=c.signals, heuristic_framework=c.suggested_framework,
             recommended=True, framework=c.suggested_framework or "PydanticAI", framework_source="heuristic",
@@ -135,6 +146,8 @@ class Recommender:
         entry.recommended = rec.agent_suitable and rec.framework != "none"
         entry.framework = rec.framework
         entry.framework_source = "llm"
+        entry.reviewed_by = self.reviewers.get(c.function_id)
+        entry.by_backup = self.backup is not None and entry.reviewed_by == self.backup.model
         entry.agent_role = rec.agent_role
         entry.rationale = rec.rationale
         entry.integration_pattern = rec.integration_pattern
@@ -156,13 +169,18 @@ class Recommender:
 
     def build(self, report_id: str, source: str, candidates: list[Assessment], bundle: SliceBundle) -> Playbook:
         cands = [c for c in candidates if c.verdict == "candidate"]
-        sent_ids = {s.function_id for s in bundle.slices}
+        batches, left_out = bundle.batches(self.max_batch_chars, self.max_batches)
+        sent_ids = {s.function_id for b in batches for s in b.slices}
+        contexts = {c.function_id: self._context(c) for c in cands}
+        warnings: list[str] = []
         usage: dict = {**bundle.stats()}
         llm_recs: dict[str, LLMRecommendation] = {}
         summary = ""
         fallback_reason: str | None = None
         model: str | None = None
         llm_called = False
+        quota_resets_at: str | None = None
+        self.reviewers = {}
 
         if not cands:
             fallback_reason = "no candidates were found, so the LLM was not called"
@@ -171,26 +189,61 @@ class Recommender:
         else:
             model = self.llm.model
             llm_called = True
-            try:
-                response, llm_usage = self.llm.recommend(bundle, {c.function_id: self._context(c) for c in cands})
-                usage.update(llm_usage)
-                summary = response.summary
+            summaries: list[str] = []
+            errors: list[str] = []
+            usage.update({"prompt_chars": 0, "latency_s": 0.0, "attempts": 0})
+            active = self.llm
+            for n, batch in enumerate(batches, 1):
+                batch_ids = {s.function_id for s in batch.slices}
+                try:
+                    batch_context = {i: contexts[i] for i in batch_ids if i in contexts}
+                    try:
+                        response, u = active.recommend(batch, batch_context)
+                    except LLMQuotaError as exc:
+                        quota_resets_at = exc.resets_at
+                        if self.backup is None or active is self.backup:
+                            errors.append(str(exc))
+                            break           # every further request would fail too
+                        logger.warning("%s; continuing with %s", exc, self.backup.model)
+                        active = self.backup
+                        response, u = active.recommend(batch, batch_context)
+                except LLMError as exc:   # one failed batch must not discard the others
+                    logger.error("LLM batch %d/%d failed for report %s: %s", n, len(batches), report_id, exc)
+                    errors.append(str(exc))
+                    if not llm_recs and len(errors) >= 2:
+                        logger.error("Two batches failed with no success; skipping the remaining %d", len(batches) - n)
+                        break
+                    continue
+                for key in ("prompt_chars", "latency_s", "attempts"):
+                    usage[key] = round(usage[key] + u.get(key, 0), 2)
+                summaries.append(response.summary)
                 for rec in response.recommendations:
-                    if rec.function_id in sent_ids:
+                    if rec.function_id in batch_ids:
                         llm_recs[rec.function_id] = rec
+                        self.reviewers[rec.function_id] = active.model
                     else:
                         logger.warning("LLM returned unknown function_id %r for report %s; ignored", rec.function_id, report_id)
-                if not llm_recs:
-                    fallback_reason = "LLM response contained no recommendations for the submitted candidates"
-            except LLMError as exc:
-                logger.error("Falling back to heuristics-only playbook for report %s: %s", report_id, exc)
-                fallback_reason = f"LLM call failed: {exc}"
+            summary = " ".join(summaries)
+            model = active.model
+            usage["model"] = model
+            usage["failed_batches"] = len(errors)
+            if errors and llm_recs:
+                warnings.append(f"{len(errors)} of {len(batches)} LLM request(s) failed; the functions in them are heuristics-only.")
+            if not llm_recs:
+                fallback_reason = (f"LLM call failed: {errors[0]}" if errors
+                                   else "LLM response contained no recommendations for the submitted candidates")
+        if left_out:
+            warnings.append(f"{len(left_out)} candidate(s) were not sent because MAX_LLM_BATCHES={self.max_batches} was reached.")
 
-        # The prompt is built even when the LLM is not called, so "% sent" is always measurable.
-        if "prompt_chars" not in usage and bundle.slices:
-            prompt = build_prompt(bundle, {c.function_id: self._context(c) for c in cands})
-            usage["prompt_chars_if_sent"] = len(prompt) + len(SYSTEM_INSTRUCTIONS)
+        # Prompts are sized even when the LLM is not called, so the cost is always measurable.
+        if not llm_recs:
+            for key in ("prompt_chars", "latency_s", "attempts"):
+                usage.pop(key, None)
+            if batches:
+                usage["prompt_chars_if_sent"] = sum(len(build_prompt(b, contexts)) + len(SYSTEM_INSTRUCTIONS) for b in batches)
+        usage["batches"] = len(batches)
         usage["llm_called"] = llm_called
+        usage["reviewed_by_llm"] = len(llm_recs)
 
         entries = [
             self._merge(c, llm_recs[c.function_id]) if c.function_id in llm_recs
@@ -211,4 +264,36 @@ class Recommender:
             mode=mode, fallback_reason=fallback_reason if mode == "heuristics-only" else None,
             model=model if mode == "llm+heuristics" else None, summary=summary, entries=entries,
             framework_counts=dict(Counter(e.framework for e in entries if e.recommended)), llm_usage=usage,
+            warnings=warnings, quota_resets_at=quota_resets_at,
         )
+
+
+def needs_review(e: PlaybookEntry) -> bool:
+    return e.framework_source != "llm" or e.by_backup
+
+
+def keep_previous_reviews(new: Playbook, old: Playbook) -> Playbook:
+    """Reuse earlier LLM reviews for functions the new run could not get reviewed.
+
+    A report is immutable, so an earlier review of the same function in it is still valid.
+    """
+    previous = {e.function_id: e for e in old.entries if e.framework_source == "llm"}
+    kept = 0
+    for i, e in enumerate(new.entries):
+        if e.framework_source == "heuristic" and e.function_id in previous:
+            prev = previous[e.function_id].model_copy()
+            prev.reviewed_by = prev.reviewed_by or old.model
+            new.entries[i] = prev
+            kept += 1
+    if not kept:
+        return new
+    reason = f" This run's request failed: {new.fallback_reason}." if new.fallback_reason else ""
+    new.warnings.append(f"Includes {kept} LLM review(s) from an earlier run.{reason}")
+    if new.mode == "heuristics-only":
+        new.mode, new.fallback_reason = "llm+heuristics", None
+        new.model, new.summary = old.model, old.summary
+        new.llm_usage = old.llm_usage
+    new.llm_usage["reviewed_by_llm"] = sum(e.framework_source == "llm" for e in new.entries)
+    new.entries.sort(key=lambda e: (not e.recommended, -e.heuristic_score, -e.complexity))
+    new.framework_counts = dict(Counter(e.framework for e in new.entries if e.recommended))
+    return new
