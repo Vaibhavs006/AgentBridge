@@ -46,6 +46,9 @@ _C_DECISIONS = "if_statement for_statement for_range_loop while_statement do_sta
 SPECS: dict[str, Spec] = {
     "go": Spec("tree_sitter_go", _s("function_declaration method_declaration"),
                _s("if_statement for_statement expression_case type_case communication_case"), imports=_s("import_spec"), separator="/"),
+    "ruby": Spec("tree_sitter_ruby", _s("method singleton_method"),
+                 _s("if elsif unless while until for when rescue conditional if_modifier unless_modifier while_modifier until_modifier"),
+                 _s("class module"), _s("call")),
 }
 GENERIC_LANGUAGES = frozenset(SPECS)
 
