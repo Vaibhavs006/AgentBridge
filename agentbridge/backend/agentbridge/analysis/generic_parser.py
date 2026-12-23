@@ -65,6 +65,10 @@ SPECS: dict[str, Spec] = {
                 imports=_s("preproc_include")),
     "rust": Spec("tree_sitter_rust", _s("function_item"), _s("if_expression for_expression while_expression match_arm"),
                  _s("impl_item trait_item"), imports=_s("use_declaration"), separator="::"),
+    "kotlin": Spec("tree_sitter_kotlin", _s("function_declaration"),
+                   _s("if_expression for_statement while_statement do_while_statement when_entry catch_block"),
+                   _s("class_declaration object_declaration"), imports=_s("import import_header"),
+                   logical=_s("conjunction_expression disjunction_expression")),
 }
 GENERIC_LANGUAGES = frozenset(SPECS)
 
