@@ -67,6 +67,15 @@ class Storage:
         except NotFound:
             return False
 
+    def _review_counts(self, report_id: str) -> dict[str, Any]:
+        try:
+            entries = self.load("playbooks", report_id).get("entries", [])
+        except (NotFound, ValueError):
+            entries = []
+        reviewed = [e for e in entries if e.get("framework_source") == "llm"]
+        return {"ai_reviewed": bool(reviewed), "suitable": sum(bool(e.get("recommended")) for e in reviewed),
+                "confirmed": not any(e.get("by_backup") for e in reviewed)}
+
     def list_reports(self, limit: int = 50) -> list[dict[str, Any]]:
         files = sorted((self.data_dir / "reports").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         out = []
@@ -77,5 +86,5 @@ class Storage:
                 logger.warning("Skipping unreadable report file %s", f)
                 continue
             out.append({k: data.get(k) for k in ("id", "source", "status", "created_at", "stats")}
-                       | {"has_playbook": self.exists("playbooks", data.get("id", ""))})
+                       | {"has_playbook": self.exists("playbooks", data.get("id", "")), **self._review_counts(data.get("id", ""))})
         return out
