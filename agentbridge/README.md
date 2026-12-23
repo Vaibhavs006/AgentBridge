@@ -1,5 +1,8 @@
 # AgentBridge
 
+> These notes describe the first version (Python only, November 2026). For languages, batching, starter code
+> and the ML classifier added since, see the [main README](../README.md).
+
 AgentBridge analyses an existing (legacy) Python codebase and recommends where agentic, LLM-based
 components could be added **without rewriting or modifying the original system**. Give it a Git URL or a
 local folder and it produces:
