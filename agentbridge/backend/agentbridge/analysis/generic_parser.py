@@ -72,6 +72,11 @@ SPECS: dict[str, Spec] = {
     "scala": Spec("tree_sitter_scala", _s("function_definition"),
                   _s("if_expression for_expression while_expression do_while_expression case_clause"),
                   _s("class_definition object_definition trait_definition"), imports=_s("import_declaration")),
+    "swift": Spec("tree_sitter_swift", _s("function_declaration"),
+                  _s("if_statement guard_statement for_statement while_statement repeat_while_statement switch_entry "
+                     "catch_block ternary_expression"),
+                  _s("class_declaration protocol_declaration"), imports=_s("import_declaration"),
+                  logical=_s("conjunction_expression disjunction_expression")),
 }
 GENERIC_LANGUAGES = frozenset(SPECS)
 
