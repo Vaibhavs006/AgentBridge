@@ -5,42 +5,119 @@ import { useRouter } from "next/navigation";
 import { use, useEffect, useMemo, useState } from "react";
 
 import { DependencyGraph } from "@/components/DependencyGraph";
-import { Badge, Card, ErrorBox, Stat, frameworkTone, riskTone } from "@/components/ui";
+import { Bridge } from "@/components/Bridge";
+import { Lights } from "@/components/Lights";
+import { ProjectHeader } from "@/components/ProjectHeader";
+import { Body, Button, Scene, Notice, PageLoading, Panel, Risk, Spinner, buttonClass, inputClass } from "@/components/ui";
 import { api, type Assessment, type Report } from "@/lib/api";
+import { githubLink, mainSignal, plainRisk, plainSignal, plural, projectName } from "@/lib/text";
 
-function CandidateCard({ c }: { c: Assessment }) {
+const PAGE = 10;
+
+function Seconds() {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setN((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return <span className="tabular-nums">{n}s</span>;
+}
+
+function Progress({ report }: { report: Report }) {
+  const steps = [
+    ["download", "Getting the project"],
+    ["read", "Reading the code"],
+    ["score", "Picking out the functions that matter"],
+  ] as const;
+  const at = Math.max(
+    0,
+    steps.findIndex(([k]) => k === report.stage),
+  );
   return (
-    <li className="rounded-md border border-zinc-200 p-4 dark:border-zinc-800">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-sm font-semibold">{c.qualname}</span>
-        <span className="font-mono text-xs text-zinc-500">
-          {c.file}:{c.lineno}
-        </span>
-        <span className="ml-auto flex flex-wrap gap-1.5">
-          <Badge>score {c.score}</Badge>
-          <Badge>CC {c.complexity}</Badge>
-          <Badge tone={riskTone(c.risk_level)}>{c.risk_level} risk</Badge>
-          {c.suggested_framework && <Badge tone={frameworkTone(c.suggested_framework)}>{c.suggested_framework}</Badge>}
-        </span>
+    <Scene
+      scene={
+        <Bridge lit={Array.from({ length: (at + 1) * 13 }, (_, i) => i)} className="block h-40 w-full sm:aspect-[1200/250] sm:h-auto" />
+      }
+    >
+      <div className="grid min-h-[46vh] content-center gap-x-14 gap-y-10 py-12 lg:grid-cols-2">
+        <div>
+          <h1 className="text-4xl leading-[1.06] font-bold break-words sm:text-5xl">
+            Reading {projectName(report.source).split("/").pop()}
+          </h1>
+          <p className="mt-4 max-w-md text-lg text-sky-muted">
+            Small projects take a few seconds. Very large ones can take a minute or two.
+          </p>
+        </div>
+        <ol className="space-y-6 self-center text-lg" aria-live="polite">
+          {steps.map(([key, label], i) => (
+            <li key={key} className={`flex items-center gap-4 ${i > at ? "text-sky-muted" : "font-semibold"}`}>
+              <span
+                aria-hidden="true"
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base ${i < at ? "bg-signal text-signal-ink" : i === at ? "border border-signal text-signal" : "border border-sky-line"}`}
+              >
+                {i < at ? "✓" : i === at ? <Spinner /> : i + 1}
+              </span>
+              {label}
+              {i < at && <span className="sr-only">, done</span>}
+            </li>
+          ))}
+        </ol>
       </div>
-      <ul className="mt-3 space-y-1 text-sm">
-        {c.signals.map((s) => (
-          <li key={s.kind} className="flex gap-2">
-            <span className="w-8 shrink-0 text-right font-mono text-xs text-zinc-500">+{s.weight}</span>
-            <span>
-              <span className="font-mono text-xs text-zinc-500">{s.kind}</span> — {s.detail}
+    </Scene>
+  );
+}
+
+function FunctionRow({ a, report }: { a: Assessment; report: Report }) {
+  const link = githubLink(report.source, report.commit, a.file, a.lineno);
+  const main = mainSignal(a.signals);
+  return (
+    <li>
+      <details className="group">
+        <summary className="flex list-none items-center gap-5 px-4 py-5 transition hover:bg-sunken/60 sm:px-6 [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0 flex-1">
+            <span className="block font-mono text-[15px] font-semibold break-all">{a.qualname}</span>
+            {main && <span className="mt-1.5 block text-[15px]">{plainSignal(main, a.complexity, a.io_libraries)}</span>}
+            <span className="mt-1 block text-[13px] break-all text-muted">{a.file}</span>
+            <span className="mt-2 block sm:hidden">
+              <Risk level={a.risk_level} />
             </span>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-3 text-sm text-zinc-600 dark:text-zinc-400">
-        <span className="font-medium text-zinc-800 dark:text-zinc-200">Risk:</span> {c.risk_reasons.join("; ")}
-      </p>
-      {c.framework_reason && (
-        <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-          <span className="font-medium text-zinc-800 dark:text-zinc-200">Why {c.suggested_framework}:</span> {c.framework_reason}
-        </p>
-      )}
+          </span>
+          <span className="hidden sm:block">
+            <Risk level={a.risk_level} />
+          </span>
+          <span aria-hidden="true" className="text-xl text-muted transition group-open:rotate-90">
+            ›
+          </span>
+        </summary>
+        <div className="grid gap-6 px-4 pt-1 pb-6 text-[15px] sm:grid-cols-2 sm:px-6">
+          <div>
+            <h3 className="font-semibold">Why it was picked</h3>
+            <ul className="mt-2 list-disc space-y-1 pl-5">
+              {a.signals.map((s) => (
+                <li key={s.kind}>{plainSignal(s, a.complexity, a.io_libraries)}</li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <h3 className="font-semibold">Before you change it</h3>
+            <ul className="mt-2 list-disc space-y-1 pl-5">
+              {a.risk_reasons.map((r) => (
+                <li key={r}>{plainRisk(r)}</li>
+              ))}
+            </ul>
+          </div>
+          <p className="text-muted sm:col-span-2">
+            <span className="font-mono text-xs break-all">
+              {a.file}, line {a.lineno}
+            </span>
+            {link && (
+              <a href={link} target="_blank" rel="noreferrer" className="ml-3 font-semibold text-accent underline">
+                Open on GitHub
+              </a>
+            )}
+          </p>
+        </div>
+      </details>
     </li>
   );
 }
@@ -50,10 +127,12 @@ export default function ReportView({ params }: { params: Promise<{ id: string }>
   const router = useRouter();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState("");
-  const [showAll, setShowAll] = useState(false);
-  const [generating, setGenerating] = useState(false);
-  const [hasPlaybook, setHasPlaybook] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [making, setMaking] = useState(false);
+  const [hasPlan, setHasPlan] = useState(false);
+  const [query, setQuery] = useState("");
+  const [risk, setRisk] = useState("");
+  const [limit, setLimit] = useState(PAGE);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,217 +142,273 @@ export default function ReportView({ params }: { params: Promise<{ id: string }>
         const r = await api.report(id);
         if (cancelled) return;
         setReport(r);
-        if (r.status === "running") timer = setTimeout(load, 1500);
+        if (r.status === "running") timer = setTimeout(load, 1000);
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
       }
     };
     load();
-    api.playbook(id).then(() => !cancelled && setHasPlaybook(true)).catch(() => undefined);
+    api
+      .playbook(id)
+      .then(() => !cancelled && setHasPlan(true))
+      .catch(() => undefined);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
   }, [id]);
 
-  const threshold = Number(report?.settings?.complexity_threshold ?? 20);
-  const functions = useMemo(() => {
-    const all = report?.functions ?? [];
-    const q = filter.trim().toLowerCase();
-    return q ? all.filter((f) => f.qualname.toLowerCase().includes(q) || f.file.toLowerCase().includes(q)) : all;
-  }, [report, filter]);
+  const candidates = useMemo(() => report?.candidates ?? [], [report]);
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return candidates.filter(
+      (c) => (!risk || c.risk_level === risk) && (!q || c.qualname.toLowerCase().includes(q) || c.file.toLowerCase().includes(q)),
+    );
+  }, [candidates, query, risk]);
 
-  async function generate() {
-    setGenerating(true);
-    setError(null);
+  async function retry() {
+    if (!report) return;
+    try {
+      const next = await api.analyze(report.source);
+      router.push(`/reports/${next.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function makePlan() {
+    setMaking(true);
+    setPlanError(null);
     try {
       await api.createPlaybook(id);
       router.push(`/reports/${id}/playbook`);
     } catch (e) {
-      setError((e as Error).message);
-      setGenerating(false);
+      setPlanError((e as Error).message);
+      setMaking(false);
     }
   }
 
-  if (error && !report) return <ErrorBox message={error} />;
-  if (!report) return <p className="text-sm text-zinc-500">Loading report…</p>;
+  if (error)
+    return (
+      <Body>
+        <Notice tone="bad" title="Can't open this project">
+          {error}
+        </Notice>
+      </Body>
+    );
+  if (!report) return <PageLoading />;
+  if (report.status === "running") return <Progress report={report} />;
+  if (report.status === "failed")
+    return (
+      <Body className="space-y-5">
+        <h1 className="max-w-2xl text-4xl leading-tight font-bold break-words">{projectName(report.source)} could not be analyzed</h1>
+        <p>Check that the link is correct and the project is public, or that the folder still exists.</p>
+        <Button onClick={retry}>Try again</Button>
+        <details className="text-sm text-muted">
+          <summary>Technical details</summary>
+          <p className="mt-2 font-mono text-xs break-words">{report.error}</p>
+        </details>
+      </Body>
+    );
 
   const s = report.stats ?? {};
   const num = (k: string) => (typeof s[k] === "number" ? (s[k] as number) : 0);
+  const files = num("analysed_files") || num("python_files");
+  const loops = report.graph?.cyclic_components ?? [];
+  const nearMisses = (report.rejected ?? []).filter((r) => r.rejection_reason?.startsWith("signal score")).slice(0, 10);
+  const worst = (report.functions ?? []).slice(0, 15);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <p className="text-xs text-zinc-500">Report {report.id}</p>
-          <h1 className="truncate font-mono text-lg font-semibold">{report.source}</h1>
-          <p className="text-xs text-zinc-500">
-            {report.source_kind}
-            {report.commit && <> · commit {report.commit.slice(0, 10)}</>}
-            {report.completed_at && <> · {new Date(report.completed_at).toLocaleString()}</>}
-          </p>
-        </div>
-        {report.status === "completed" && (
-          <div className="flex gap-2">
-            {hasPlaybook && (
-              <Link href={`/reports/${id}/playbook`} className="rounded-md border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700">
-                View playbook
-              </Link>
-            )}
-            <button
-              onClick={generate}
-              disabled={generating || num("candidates") === 0}
-              className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
-            >
-              {generating ? "Generating playbook…" : hasPlaybook ? "Regenerate playbook" : "Generate playbook"}
-            </button>
+    <>
+      <ProjectHeader
+        id={id}
+        source={report.source}
+        finished={report.completed_at}
+        active="findings"
+        hasPlan={hasPlan}
+        headline={
+          candidates.length
+            ? `${plural(candidates.length, "function")} could be worth an AI agent`
+            : "No function here looks like a good fit"
+        }
+        picture={
+          <Lights
+            total={num("functions")}
+            lit={candidates.length}
+            label={
+              candidates.length
+                ? `${candidates.length.toLocaleString()} of ${num("functions").toLocaleString()} are picked.`
+                : `None of the ${num("functions").toLocaleString()} is picked.`
+            }
+          />
+        }
+      >
+        <p className="mt-4 max-w-md text-lg text-sky-muted">
+          {candidates.length
+            ? hasPlan
+              ? "Fixed rules picked these. The action plan shows which ones the AI agreed with."
+              : "Fixed rules picked these. Next, an AI reads each one and decides which are really worth it."
+            : "That's a fine result. Simple, exact code is better left alone."}
+        </p>
+        {candidates.length > 0 && hasPlan && (
+          <Link href={`/reports/${id}/playbook`} className={`${buttonClass("signal")} mt-7`}>
+            See the action plan
+          </Link>
+        )}
+        {candidates.length > 0 && !hasPlan && (
+          <div className="mt-7">
+            <Button kind="signal" onClick={makePlan} disabled={making}>
+              {making && <Spinner />}
+              {making ? "The AI is reading your code" : "Make my action plan"}
+            </Button>
+            <p className="mt-3 text-sm text-sky-muted" aria-live="polite">
+              {making ? (
+                <>
+                  Keep this page open. It can take a few minutes. <Seconds />
+                </>
+              ) : (
+                `Sends ${report.llm_budget?.pct_codebase_text_sent ?? 0}% of the code to Google Gemini.`
+              )}
+            </p>
           </div>
         )}
-      </div>
-
-      {error && <ErrorBox message={error} />}
-      {report.status === "running" && (
-        <Card>
-          <p className="text-sm">Analysis running… (cloning, parsing and scoring). This page refreshes automatically.</p>
-        </Card>
-      )}
-      {report.status === "failed" && <ErrorBox message={`Analysis failed: ${report.error}`} />}
-
-      {report.status === "completed" && (
-        <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Stat label="Python files" value={num("python_files")} hint={`${num("source_files")} source files total`} />
-            <Stat label="Functions" value={num("functions").toLocaleString()} hint={`${num("classes")} classes`} />
-            <Stat label="Python LOC" value={num("python_loc").toLocaleString()} />
-            <Stat label="Candidates" value={num("candidates")} hint={`${num("rejected_with_signals")} rejected with signals`} />
-            <Stat label="Parse errors" value={num("parse_errors")} hint="e.g. Python 2 files" />
-            <Stat label="Circular import groups" value={num("cyclic_components")} />
-            <Stat label="Analysis time" value={`${report.timings?.total_s?.toFixed(1) ?? "?"} s`} hint={`incl. ${report.timings?.resolve_s?.toFixed(1) ?? 0}s fetch`} />
-            <Stat
-              label="Code text for LLM"
-              value={`${report.llm_budget?.pct_codebase_text_sent ?? 0}%`}
-              hint={`${(report.llm_budget?.slice_chars ?? 0).toLocaleString()} of ${(report.llm_budget?.codebase_chars ?? 0).toLocaleString()} chars`}
-            />
+        {planError && (
+          <div className="mt-5">
+            <Notice tone="bad" title="The plan could not be made">
+              {planError}
+            </Notice>
           </div>
-          {report.source_unchanged && (
-            <p className="text-xs text-zinc-500">✓ Source files were verified unchanged (size + mtime) before and after analysis.</p>
-          )}
-
-          <Card title={`Agent candidates (${report.candidates?.length ?? 0})`}>
-            {report.candidates?.length ? (
-              <ul className="space-y-3">
-                {report.candidates.map((c) => (
-                  <CandidateCard key={c.function_id} c={c} />
-                ))}
-              </ul>
-            ) : (
-              <p className="text-sm text-zinc-500">No function met the candidate threshold. See rejected functions below.</p>
-            )}
-          </Card>
-
-          <Card
-            title="Cyclomatic complexity per function"
-            actions={
-              <input
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter by name or file"
-                className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-              />
-            }
-          >
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs text-zinc-500">
-                  <tr>
-                    <th className="py-1 pr-3 font-medium">Function</th>
-                    <th className="py-1 pr-3 font-medium">File</th>
-                    <th className="py-1 pr-3 text-right font-medium">CC</th>
-                    <th className="py-1 pr-3 font-medium">Rank</th>
-                    <th className="py-1 text-right font-medium">Lines</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                  {(showAll ? functions : functions.slice(0, 25)).map((f) => (
-                    <tr key={f.id}>
-                      <td className="py-1 pr-3 font-mono text-xs">{f.qualname}</td>
-                      <td className="py-1 pr-3 font-mono text-xs text-zinc-500">
-                        {f.file}:{f.lineno}
-                      </td>
-                      <td className={`py-1 pr-3 text-right tabular-nums ${f.complexity >= threshold ? "font-semibold text-red-600 dark:text-red-400" : ""}`}>
-                        {f.complexity}
-                      </td>
-                      <td className="py-1 pr-3">
-                        <Badge tone={f.rank <= "B" ? "green" : f.rank <= "C" ? "amber" : "red"}>{f.rank}</Badge>
-                      </td>
-                      <td className="py-1 text-right tabular-nums text-zinc-500">{f.loc}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        )}
+      </ProjectHeader>
+      <Body className="space-y-16">
+        {candidates.length > 0 && (
+          <section aria-labelledby="picked">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <h2 id="picked" className="text-3xl font-bold">
+                Functions to look at
+              </h2>
+              {candidates.length > PAGE && (
+                <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
+                  <input
+                    type="search"
+                    aria-label="Search functions"
+                    placeholder="Search by name or file"
+                    value={query}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setLimit(PAGE);
+                    }}
+                    className={`${inputClass} sm:w-60`}
+                  />
+                  <select
+                    aria-label="Filter by risk"
+                    value={risk}
+                    onChange={(e) => {
+                      setRisk(e.target.value);
+                      setLimit(PAGE);
+                    }}
+                    className={`${inputClass} shrink-0 pr-8 sm:w-auto!`}
+                  >
+                    <option value="">Any risk</option>
+                    <option value="low">Safe to try</option>
+                    <option value="medium">Some care needed</option>
+                    <option value="high">Risky to change</option>
+                  </select>
+                </div>
+              )}
             </div>
-            {functions.length > 25 && (
-              <button onClick={() => setShowAll(!showAll)} className="mt-3 text-sm underline">
-                {showAll ? "Show top 25" : `Show all ${functions.length.toLocaleString()}`}
-              </button>
-            )}
-            <p className="mt-2 text-xs text-zinc-500">
-              Highlighted values are at or above the threshold ({threshold}).
-              {num("functions_listed") < num("functions") &&
-                ` The report keeps the ${num("functions_listed").toLocaleString()} most complex of ${num("functions").toLocaleString()} functions.`}
-            </p>
-          </Card>
-
-          <Card title="Internal dependency graph">
-            {report.graph && <DependencyGraph nodes={report.graph.nodes} edges={report.graph.edges} />}
-            {report.graph && report.graph.cyclic_components.length > 0 && (
-              <div className="mt-4">
-                <h3 className="text-sm font-medium">Circular import groups</h3>
-                <ul className="mt-1 space-y-1 text-xs">
-                  {report.graph.cyclic_components.slice(0, 10).map((c, i) => (
-                    <li key={i} className="font-mono text-zinc-600 dark:text-zinc-400">
-                      {c.join(" ↔ ")}
-                    </li>
+            <Panel className="mt-6 overflow-hidden">
+              {matches.length ? (
+                <ul className="divide-y divide-line">
+                  {matches.slice(0, limit).map((c) => (
+                    <FunctionRow key={c.function_id} a={c} report={report} />
                   ))}
                 </ul>
-              </div>
+              ) : (
+                <p className="p-5 text-muted">No function matches. Try a shorter search or &quot;Any risk&quot;.</p>
+              )}
+            </Panel>
+            {matches.length > limit && (
+              <Button kind="quiet" className="mt-4" onClick={() => setLimit(limit + 20)}>
+                Show {Math.min(20, matches.length - limit)} more of {matches.length - limit}
+              </Button>
             )}
-          </Card>
+          </section>
+        )}
 
-          <Card title={`Rejected functions with signals (${num("rejected_with_signals")})`}>
-            <details>
-              <summary className="cursor-pointer text-sm text-zinc-600 dark:text-zinc-400">
-                Show why these were not recommended
-              </summary>
-              <ul className="mt-3 divide-y divide-zinc-100 text-sm dark:divide-zinc-800">
-                {(report.rejected ?? []).slice(0, 300).map((r) => (
-                  <li key={r.function_id} className="py-2">
-                    <span className="font-mono text-xs">{r.qualname}</span>{" "}
-                    <span className="font-mono text-xs text-zinc-500">
-                      {r.file}:{r.lineno}
-                    </span>
-                    <div className="text-xs text-zinc-600 dark:text-zinc-400">
-                      {r.rejection_reason} · signals: {r.signals.map((s) => s.kind).join(", ")}
+        <section aria-labelledby="more">
+          <h2 id="more" className="text-3xl font-bold">
+            More about this project
+          </h2>
+          <Panel className="mt-6 divide-y divide-line">
+            <details className="p-4 sm:p-6">
+              <summary className="min-h-8 text-lg font-semibold">Most complex functions</summary>
+              <p className="mt-2 text-sm text-muted">
+                More paths through a function means more cases to understand and test. Above{" "}
+                {Number(report.settings?.complexity_threshold ?? 20)} is hard to change safely.
+              </p>
+              <ul className="mt-4 space-y-3">
+                {worst.map((f) => (
+                  <li key={f.id} className="text-sm">
+                    <div className="flex justify-between gap-4">
+                      <span className="min-w-0 font-mono text-xs break-all" title={`${f.file}:${f.lineno}`}>
+                        {f.qualname}
+                      </span>
+                      <span className="shrink-0 tabular-nums">{plural(f.complexity, "path")}</span>
+                    </div>
+                    <div className="mt-1.5 h-2 rounded-full bg-sunken" aria-hidden="true">
+                      <div className="h-2 rounded-full bg-accent" style={{ width: `${(100 * f.complexity) / worst[0].complexity}%` }} />
                     </div>
                   </li>
                 ))}
               </ul>
             </details>
-          </Card>
-
-          {!!report.parse_errors?.length && (
-            <Card title={`Files that could not be parsed (${report.parse_errors.length})`}>
-              <ul className="space-y-1 font-mono text-xs">
-                {report.parse_errors.slice(0, 50).map((p) => (
-                  <li key={p.file}>
-                    {p.file}: <span className="text-zinc-500">{p.error}</span>
-                  </li>
+            {report.graph && report.graph.edges.length > 0 && (
+              <details className="p-4 sm:p-6">
+                <summary className="min-h-8 text-lg font-semibold">How the files connect</summary>
+                <div className="mt-4">
+                  <DependencyGraph nodes={report.graph.nodes} edges={report.graph.edges} />
+                </div>
+                {loops.length > 0 && (
+                  <p className="mt-4 text-sm">
+                    {plural(loops.length, "group")} of files import each other in a loop, which makes them harder to change separately.
+                  </p>
+                )}
+              </details>
+            )}
+            <details className="p-4 sm:p-6">
+              <summary className="min-h-8 text-lg font-semibold">Scan details</summary>
+              <dl className="mt-4 grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
+                {[
+                  ["Files read", files.toLocaleString()],
+                  ["Lines of code", (num("loc") || num("python_loc")).toLocaleString()],
+                  ["Files that could not be read", num("parse_errors").toLocaleString()],
+                  ["Time taken", `${report.timings?.total_s?.toFixed(1) ?? "?"} seconds`],
+                ].map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-4 border-b border-line py-2">
+                    <dt className="text-muted">{k}</dt>
+                    <dd className="font-semibold tabular-nums">{v}</dd>
+                  </div>
                 ))}
-              </ul>
-            </Card>
-          )}
-        </>
-      )}
-    </div>
+              </dl>
+              {nearMisses.length > 0 && (
+                <>
+                  <h3 className="mt-6 text-sm font-semibold">Functions that almost made the list</h3>
+                  <p className="mt-1 text-sm text-muted">These showed some signs, but too few. Test files are always skipped.</p>
+                  <ul className="mt-2 space-y-3 text-sm">
+                    {nearMisses.map((r) => (
+                      <li key={r.function_id}>
+                        <span className="font-mono text-xs break-all">{r.qualname}</span>
+                        <span className="block text-xs break-all text-muted">{r.file}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </details>
+          </Panel>
+        </section>
+      </Body>
+    </>
   );
 }

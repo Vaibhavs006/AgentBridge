@@ -1,10 +1,12 @@
 import { Suspense } from "react";
 
+import { PageLoading } from "@/components/ui";
+
 import ReportView from "./ReportView";
 
 export default function ReportPage({ params }: PageProps<"/reports/[id]">) {
   return (
-    <Suspense fallback={<p className="text-sm text-zinc-500">Loading report…</p>}>
+    <Suspense fallback={<PageLoading />}>
       <ReportView params={params} />
     </Suspense>
   );
