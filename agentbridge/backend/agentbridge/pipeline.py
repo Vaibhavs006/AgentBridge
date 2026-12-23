@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -15,7 +16,7 @@ from agentbridge.config import Settings
 from agentbridge.ingestion.file_scanner import FileScanner, fingerprint_tree
 from agentbridge.ingestion.repo_source import resolve_source
 from agentbridge.recommendation.llm_client import LLMClient
-from agentbridge.recommendation.recommender import Playbook, Recommender
+from agentbridge.recommendation.recommender import Playbook, Recommender, keep_previous_reviews, needs_review
 from agentbridge.recommendation.slices import SliceBundle, SliceCollector
 from agentbridge.storage import Storage
 
@@ -42,6 +43,7 @@ class AnalysisReport(BaseModel):
     source_kind: str | None = None
     commit: str | None = None
     status: Literal["running", "completed", "failed"] = "running"
+    stage: Literal["download", "read", "score"] = "download"   # shown as progress in the UI
     error: str | None = None
     created_at: str
     completed_at: str | None = None
@@ -86,10 +88,16 @@ def run_analysis(report_id: str, source: str, settings: Settings, storage: Stora
     storage.save("reports", report_id, report.model_dump(mode="json"))
     resolved = None
     timer = _Timer()
+
+    def enter(stage: Literal["read", "score"]) -> None:
+        report.stage = stage
+        storage.save("reports", report_id, report.model_dump(mode="json"))
+
     try:
         resolved = resolve_source(source, storage.workspace(report_id), settings.clone_timeout_seconds)
         report.source_kind, report.commit = resolved.kind, resolved.commit
         timer.lap("resolve_s")
+        enter("read")
 
         scan = FileScanner(resolved.root).scan()
         before = fingerprint_tree(resolved.root, scan.files)
@@ -97,6 +105,7 @@ def run_analysis(report_id: str, source: str, settings: Settings, storage: Stora
 
         parsed = parse_codebase(scan)
         timer.lap("parse_s")
+        enter("score")
 
         calc = ComplexityCalculator()
         file_cx = [calc.annotate(p) for p in parsed]
@@ -111,7 +120,7 @@ def run_analysis(report_id: str, source: str, settings: Settings, storage: Stora
         )
         timer.lap("heuristics_s")
 
-        bundle = SliceCollector(settings.max_slice_chars, settings.max_prompt_slice_chars).collect(
+        bundle = SliceCollector(settings.max_slice_chars).collect(
             assessments, {p.info.file: p.source for p in parsed}, infos
         )
         timer.lap("slices_s")
@@ -136,14 +145,17 @@ def run_analysis(report_id: str, source: str, settings: Settings, storage: Stora
         report.stats = {
             "source_files": len(scan.files),
             "python_files": len(scan.python_files),
+            "analysed_files": len(parsed),
+            "analysed_languages": dict(Counter(i.language for i in infos)),
             "language_counts": scan.language_counts,
             "ignored_entries": scan.ignored_count,
             "oversized_files": len(scan.oversized),
             "parse_errors": len(report.parse_errors),
             "functions": len(all_fns),
             "classes": sum(len(i.classes) for i in infos),
-            "python_loc": sum(i.loc for i in infos),
-            "python_chars": bundle.codebase_chars,
+            "loc": sum(i.loc for i in infos),
+            "python_loc": sum(i.loc for i in infos if i.language == "python"),
+            "code_chars": bundle.codebase_chars,
             "internal_import_edges": len(graph.edges),
             "cyclic_components": len(graph.cyclic_components),
             "highly_coupled_modules": sum(1 for m in graph.metrics if m.highly_coupled),
@@ -173,7 +185,22 @@ def build_playbook(report_id: str, settings: Settings, storage: Storage, llm: LL
     if report.status != "completed":
         raise ValueError(f"Report {report_id} is {report.status}; cannot build a playbook")
     bundle = SliceBundle.model_validate(storage.load("slices", report_id))
-    llm = llm or LLMClient(settings.gemini_api_key, settings.gemini_model, settings.llm_timeout_seconds)
-    playbook = Recommender(llm).build(report_id, report.source, report.candidates, bundle)
+    backup = None
+    if llm is None:
+        llm = LLMClient(settings.gemini_api_key, settings.gemini_model, settings.llm_timeout_seconds)
+        if settings.gemini_fallback_model and settings.gemini_fallback_model != settings.gemini_model:
+            backup = LLMClient(settings.gemini_api_key, settings.gemini_fallback_model, settings.llm_timeout_seconds)
+    previous = None
+    if storage.exists("playbooks", report_id):
+        previous = Playbook.model_validate(storage.load("playbooks", report_id))
+        reviewed = {e.function_id for e in previous.entries if not needs_review(e)}
+        missing = [s for s in bundle.slices if s.function_id not in reviewed]
+        if reviewed and missing:   # resume: only ask about functions that have no review yet
+            bundle = bundle.model_copy(update={"slices": missing, "slice_chars": sum(s.chars for s in missing)})
+    playbook = Recommender(llm, settings.max_prompt_slice_chars, settings.max_llm_batches, backup).build(
+        report_id, report.source, report.candidates, bundle
+    )
+    if previous is not None:   # a failed LLM call must never erase a good playbook
+        playbook = keep_previous_reviews(playbook, previous)
     storage.save("playbooks", report_id, playbook.model_dump(mode="json"))
     return playbook
