@@ -51,7 +51,9 @@ class ComplexityCalculator:
         scores: list[int] = []
         for fn in parsed.info.functions:
             node = parsed.function_nodes.get(fn.id)
-            if node is None:
+            if node is None:   # other languages: the tree-sitter parser already counted it
+                if fn.complexity is not None:
+                    scores.append(fn.complexity)
                 continue
             fn.complexity = self.function_complexity(node)
             fn.complexity_rank = rank_for(fn.complexity)
