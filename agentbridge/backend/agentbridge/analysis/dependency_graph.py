@@ -52,9 +52,11 @@ class DependencyGraph:
 
     def build(self, modules: list[ModuleInfo]) -> GraphSummary:
         g = nx.DiGraph()
-        known: dict[str, str] = {}
+        by_language: dict[str, dict[str, str]] = {}   # python / jvm / js modules never import each other
+        family = {"javascript": "js", "typescript": "js", "java": "jvm", "kotlin": "jvm", "scala": "jvm"}
         for m in modules:
             g.add_node(m.file, module=m.module)
+            known = by_language.setdefault(family.get(m.language, m.language), {})
             if m.module in known and known[m.module] != m.file:
                 logger.debug("Module name collision %s: %s vs %s", m.module, known[m.module], m.file)
                 continue
@@ -62,7 +64,12 @@ class DependencyGraph:
 
         external: dict[str, set[str]] = {m.file: set() for m in modules}
         for m in modules:
+            lang = family.get(m.language, m.language)
+            known = by_language[lang]
             for imp in m.imports:
+                if lang == "js" and imp.level == 0:   # bare specifiers are npm packages, not repo files
+                    external[m.file].add(imp.module)
+                    continue
                 # `from pkg import sub` may import a submodule; try those first.
                 # Longest-prefix matching means `from pkg import func` resolves to pkg/__init__.py.
                 name_targets = [f"{imp.module}.{n}" if imp.module else n for n in imp.names if n != "*"]
