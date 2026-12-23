@@ -5,6 +5,7 @@ a verdict, a risk level with reasons, and a plain-language explanation.
 """
 
 import builtins
+import math
 import re
 from typing import Literal
 
@@ -12,6 +13,8 @@ from pydantic import BaseModel, Field
 
 from agentbridge.analysis.dependency_graph import ModuleMetrics
 from agentbridge.analysis.models import FunctionInfo, ModuleInfo
+from agentbridge.capability.libraries import BY_NAME, IO, NOT_IO, PYTHON_IO, SEPARATOR, TEXT
+from agentbridge.ml.model import FEATURES, IO_CATEGORIES, TrainedModel, load_model
 
 ORCHESTRATION_KEYWORDS: tuple[str, ...] = (
     "process", "manager", "workflow", "run", "execute", "generate", "analyze", "service", "task",
@@ -24,11 +27,19 @@ _KEYWORD_STEMS: dict[str, tuple[str, ...]] = {
 }
 _FALSE_FRIENDS = {"runtime", "rune", "runes"}
 
-IO_LIBRARIES: dict[str, str] = {
-    "requests": "http", "httpx": "http", "boto3": "cloud", "sqlalchemy": "database",
-    "redis": "cache", "openai": "llm", "anthropic": "llm", "google": "cloud",
+_SIDE_EFFECT_CATEGORIES = {"database", "cloud", "cache", "queue", "messaging", "payments", "network"}
+
+# "Messy text": the name says it interprets something, and the name or a parameter says that thing is human text.
+_TEXT_VERBS = {
+    "parse", "parser", "extract", "extractor", "classify", "classifier", "categorize", "categorise", "summarize", "summarise",
+    "summary", "translate", "interpret", "recognize", "recognise", "transcribe", "scrape", "scraper", "clean", "cleaner",
+    "moderate", "detect", "tag", "ocr", "analyze", "analyse", "understand", "rewrite",
 }
-_SIDE_EFFECT_CATEGORIES = {"database", "cloud", "cache"}
+_TEXT_NOUNS = {
+    "text", "email", "mail", "message", "comment", "content", "html", "webpage", "article", "description", "note", "review",
+    "feedback", "document", "doc", "pdf", "invoice", "receipt", "resume", "cv", "letter", "transcript", "speech", "ticket",
+    "complaint", "paragraph", "sentence", "language", "sentiment", "intent", "topic", "keyword", "conversation", "chat", "caption",
+}
 
 WEIGHTS = {
     "orchestration_name": 2,
@@ -38,6 +49,8 @@ WEIGHTS = {
     "high_complexity": 3,
     "moderate_complexity": 1,
     "high_call_fanout": 1,
+    "messy_text": 3,
+    "text_library": 2,
 }
 CANDIDATE_MIN_SCORE = 4
 CALL_FANOUT_MIN = 8
@@ -64,6 +77,7 @@ class Assessment(BaseModel):
     signature: str
     complexity: int
     loc: int
+    language: str = "python"
     signals: list[Signal] = Field(default_factory=list)
     score: int = 0
     verdict: Verdict = "rejected"
@@ -74,6 +88,9 @@ class Assessment(BaseModel):
     suggested_framework: Framework | None = None
     framework_reason: str | None = None
     explanation: str = ""
+    features: dict[str, float] = Field(default_factory=dict)   # inputs of the ML classifier
+    ml_probability: float | None = None                        # advisory only; never changes the verdict
+    ml_factors: list[str] = Field(default_factory=list)
 
 
 def split_identifier(name: str) -> list[str]:
@@ -93,6 +110,20 @@ def orchestration_keywords(name: str) -> list[str]:
     return hits
 
 
+def text_task(name: str, signature: str) -> tuple[str, str] | None:
+    """('parse', 'email') when a function interprets human text, judging by its name and parameters."""
+    words = split_identifier(name)
+    verb = next((w for w in words if w in _TEXT_VERBS), None)
+    if verb is None:
+        return None
+    inputs = [w for part in re.findall(r"\w+", signature.partition("(")[2]) for w in split_identifier(part)]
+    for w in words + inputs:
+        noun = w[:-1] if w.endswith("s") and w[:-1] in _TEXT_NOUNS else w
+        if noun in _TEXT_NOUNS:
+            return verb, noun
+    return None
+
+
 _BUILTIN_NAMES = frozenset(dir(builtins))
 
 
@@ -105,8 +136,9 @@ def is_test_file(path: str) -> bool:
     parts = path.split("/")
     name = parts[-1]
     return (
-        any(p in ("tests", "test", "testing") for p in parts[:-1])
+        any(p.lower() in ("tests", "test", "testing", "__tests__", "e2e", "spec") or p.endswith((".Tests", "Tests")) for p in parts[:-1])
         or name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"
+        or ".test." in name or ".spec." in name or re.search(r"(Test|Tests|IT|Spec)\.(java|kt|scala|cs|php|swift)$|_(test|spec)\.(go|rb|cc|cpp|rs)$", name) is not None
     )
 
 
@@ -116,34 +148,66 @@ class HeuristicDetector:
         complexity_threshold: int = 20,
         io_libraries: dict[str, str] | None = None,
         min_score: int = CANDIDATE_MIN_SCORE,
+        model: TrainedModel | None = None,
     ) -> None:
+        self.model = model or load_model()
         self.threshold = complexity_threshold
         self.moderate = max(2, complexity_threshold // 2)
-        self.io_libraries = io_libraries or IO_LIBRARIES
+        self.io_libraries = io_libraries or PYTHON_IO
         self.min_score = min_score
         self.internal_packages: set[str] = set()   # top-level names that belong to the analysed repo
 
     # ---- helpers -------------------------------------------------------------------------------
 
-    def _io_aliases(self, module: ModuleInfo) -> dict[str, str]:
-        """Local names bound (at module level) to an IO library -> library top-level name."""
+    def _libraries(self, language: str) -> dict[str, str]:
+        return self.io_libraries if language == "python" else IO.get(language, {})
+
+    def _match(self, target: str, language: str, libraries: dict[str, str] | set[str]) -> str | None:
+        """Longest known library that `target` belongs to, or None."""
+        if any(target == x or target.startswith(x + ".") for x in NOT_IO):
+            return None
+        sep = SEPARATOR.get(language, ".")
+        if language in ("python", "php") and target.split(sep)[0] in self.internal_packages:
+            return None
+        parts = target.split(sep)
+        return next((k for i in range(len(parts), 0, -1) if (k := sep.join(parts[:i])) in libraries), None)
+
+    def _io_library(self, target: str, language: str) -> str | None:
+        return self._match(target, language, self._libraries(language))
+
+    def _aliases(self, module: ModuleInfo, libraries: dict[str, str] | set[str]) -> dict[str, str]:
+        """Names in this file that stand for one of `libraries` -> library name."""
+        if module.language in BY_NAME:
+            return {k: k for k in libraries}
         out: dict[str, str] = {}
+        if module.language == "rust":                        # crates can be used without `use`
+            out = {k: k for k in libraries}
         for imp in module.imports:
-            if imp.in_function or imp.level:
+            if imp.level:
                 continue
             for local, target in imp.aliases.items():
-                top = target.split(".")[0]
-                if top in self.io_libraries and top not in self.internal_packages:
-                    out[local] = top
+                if lib := self._match(target, module.language, libraries):
+                    out[local] = lib
+        return out
+
+    def _io_aliases(self, module: ModuleInfo) -> dict[str, str]:
+        out = self._aliases(module.model_copy(update={"imports": [i for i in module.imports if not i.in_function]}),
+                            self._libraries(module.language))
+        if module.language in ("javascript", "typescript"):  # fetch() needs no import
+            out["fetch"] = "fetch"
         return out
 
     def _function_io(self, fn: FunctionInfo, module: ModuleInfo, aliases: dict[str, str]) -> set[str]:
         libs = {aliases[n] for n in fn.referenced_names if n in aliases}
-        # imports inside the function body
         for imp in module.imports:
-            if (imp.in_function and fn.lineno <= imp.lineno <= fn.end_lineno
-                    and imp.top_level in self.io_libraries and imp.top_level not in self.internal_packages):
-                libs.add(imp.top_level)
+            lib = self._io_library(imp.module, module.language)
+            if not lib or imp.level:
+                continue
+            if imp.in_function and fn.lineno <= imp.lineno <= fn.end_lineno:
+                libs.add(lib)
+            # `import urllib.request` binds only `urllib`, so look at the dotted calls instead
+            elif not imp.names and "." in lib and any(c == lib or c.startswith(lib + ".") for c in fn.calls):
+                libs.add(lib)
         return libs
 
     # ---- main ----------------------------------------------------------------------------------
@@ -157,7 +221,9 @@ class HeuristicDetector:
         a = Assessment(
             function_id=fn.id, name=fn.name, qualname=fn.qualname, module=fn.module, file=fn.file,
             lineno=fn.lineno, end_lineno=fn.end_lineno, signature=fn.signature, complexity=cc, loc=fn.loc,
+            language=fn.language,
         )
+        categories = self._libraries(module.language)
 
         name_hits = orchestration_keywords(fn.name)
         if name_hits:
@@ -170,11 +236,11 @@ class HeuristicDetector:
         io_direct = self._function_io(fn, module, aliases)
         a.io_libraries = sorted(io_direct)
         if io_direct:
-            cats = sorted({self.io_libraries[x] for x in io_direct})
+            cats = sorted({categories[x] for x in io_direct})
             a.signals.append(Signal(kind="external_io_direct", weight=WEIGHTS["external_io_direct"],
                                     detail=f"uses {', '.join(sorted(io_direct))} ({', '.join(cats)}) in its body"))
         else:
-            module_io = sorted(set(aliases.values()))
+            module_io = [] if module.language in BY_NAME or module.language == "rust" else sorted(set(aliases.values()) - {"fetch"})
             if module_io:
                 a.signals.append(Signal(kind="external_io_module", weight=WEIGHTS["external_io_module"],
                                         detail=f"its module imports {', '.join(module_io)}"))
@@ -185,6 +251,15 @@ class HeuristicDetector:
         elif cc >= self.moderate:
             a.signals.append(Signal(kind="moderate_complexity", weight=WEIGHTS["moderate_complexity"],
                                     detail=f"cyclomatic complexity {cc} >= {self.moderate} (half the threshold)"))
+
+        if found := text_task(fn.name, fn.signature):
+            a.signals.append(Signal(kind="messy_text", weight=WEIGHTS["messy_text"],
+                                    detail=f"interprets human text ({found[0]} + {found[1]})"))
+        text_aliases = self._aliases(module, TEXT.get(module.language, set()))
+        text_libs = sorted({text_aliases[n] for n in fn.referenced_names if n in text_aliases})
+        if text_libs:
+            a.signals.append(Signal(kind="text_library", weight=WEIGHTS["text_library"],
+                                    detail=f"uses {', '.join(text_libs)} to read text or documents"))
 
         fanout = len(meaningful_calls(fn.calls))
         if fanout >= CALL_FANOUT_MIN:
@@ -201,7 +276,32 @@ class HeuristicDetector:
         if a.verdict == "candidate":
             self._assign_framework(a, fn, name_hits, io_direct)
         a.explanation = self._explain(a)
+        a.features = self._features(a, fn, metrics, {categories[x] for x in io_direct})
+        if self.model is not None and self._hard_rejection(fn, io_direct) is None:
+            a.ml_probability = round(self.model.predict(a.features), 3)
+            a.ml_factors = self.model.top_factors(a.features)
         return a
+
+    @staticmethod
+    def _features(a: Assessment, fn: FunctionInfo, metrics: ModuleMetrics | None, categories: set[str]) -> dict[str, float]:
+        kinds = {s.kind for s in a.signals}
+        inside = fn.signature.partition("(")[2].rpartition(")")[0]
+        params = [p for p in inside.split(",") if p.strip() and p.strip() not in ("self", "cls")]
+        x = {
+            "complexity_log": math.log1p(a.complexity), "loc_log": math.log1p(a.loc),
+            "calls_log": math.log1p(len(meaningful_calls(fn.calls))), "params": float(min(len(params), 12)),
+            "is_async": float(fn.is_async), "is_method": float(fn.class_name is not None),
+            "name_orchestration": float("orchestration_name" in kinds),
+            "messy_text": float("messy_text" in kinds), "text_library": float("text_library" in kinds),
+            "class_orchestration": float(bool(fn.class_name and orchestration_keywords(fn.class_name))),
+            "io_libraries": float(len(a.io_libraries)), "module_io": float("external_io_module" in kinds),
+            **{f"io_{c}": float(c in categories) for c in IO_CATEGORIES},
+            "fan_in_log": math.log1p(metrics.fan_in) if metrics else 0.0,
+            "fan_out_log": math.log1p(metrics.fan_out) if metrics else 0.0,
+            "in_cycle": float(bool(metrics and metrics.in_cycle)),
+            "highly_coupled": float(bool(metrics and metrics.highly_coupled)),
+        }
+        return {f: round(x[f], 4) for f in FEATURES}
 
     def _hard_rejection(self, fn: FunctionInfo, io_direct: set[str]) -> str | None:
         if is_test_file(fn.file):
@@ -230,7 +330,7 @@ class HeuristicDetector:
             if metrics.in_cycle:
                 points += 1
                 a.risk_reasons.append("module is part of a circular import")
-        side_effects = sorted(x for x in io_direct if self.io_libraries[x] in _SIDE_EFFECT_CATEGORIES)
+        side_effects = sorted(x for x in io_direct if self._libraries(a.language)[x] in _SIDE_EFFECT_CATEGORIES)
         if side_effects:
             points += 1
             a.risk_reasons.append(f"performs side-effecting I/O ({', '.join(side_effects)})")
@@ -265,7 +365,7 @@ class HeuristicDetector:
         """Assess every function; return those with at least one signal (candidates first, by score)."""
         metrics = metrics or {}
         # If the repo *is* e.g. `requests`, its own imports are not external I/O.
-        self.internal_packages = {m.module.split(".")[0] for m in modules if m.module}
+        self.internal_packages = {m.module.split(".")[0] for m in modules if m.module and m.language in ("python", "php")}
         results: list[Assessment] = []
         for m in modules:
             aliases = self._io_aliases(m)
