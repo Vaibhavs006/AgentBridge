@@ -3,6 +3,7 @@
 import json
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
@@ -14,6 +15,14 @@ logger = logging.getLogger(__name__)
 
 class LLMError(Exception):
     """Any failure to obtain a valid structured response from the LLM."""
+
+
+class LLMQuotaError(LLMError):
+    """The model's daily quota is used up; retrying today is pointless."""
+
+    def __init__(self, model: str, resets_at: str | None) -> None:
+        super().__init__(f"daily quota for {model} is used up")
+        self.resets_at = resets_at
 
 
 class LLMRecommendation(BaseModel):
@@ -56,10 +65,39 @@ def build_prompt(bundle: SliceBundle, candidate_context: dict[str, dict[str, Any
         parts.append(f"### function_id: {sl.function_id}")
         parts.append(f"file: {sl.file} lines {sl.lineno}-{sl.end_lineno}")
         parts.append(f"heuristic signals: {json.dumps(ctx, default=str)}")
-        parts.append("```python")
+        parts.append(f"```{sl.language}")
         parts.append(sl.code)
         parts.append("```")
     return "\n".join(parts)
+
+
+def quota_wait(exc: Exception) -> float | None:
+    """Seconds to wait after a rate-limit error; inf when a daily quota is used up; None for other errors."""
+    if getattr(exc, "code", None) != 429:
+        return None
+    details = getattr(exc, "details", None)
+    error = details.get("error", details) if isinstance(details, dict) else {}
+    wait = 30.0
+    for item in error.get("details", []) if isinstance(error, dict) else []:
+        if any("perday" in str(v.get("quotaId", "")).lower() for v in item.get("violations", [])):
+            return float("inf")
+        try:
+            wait = float(str(item.get("retryDelay", wait)).rstrip("s"))
+        except ValueError:
+            pass
+    return min(wait + 1, 65.0)
+
+
+def quota_reset(exc: Exception) -> str | None:
+    """When the daily quota resets, as Google reports it (ISO time)."""
+    details = getattr(exc, "details", None)
+    error = details.get("error", details) if isinstance(details, dict) else {}
+    for item in error.get("details", []):
+        try:
+            return (datetime.now(UTC) + timedelta(seconds=float(str(item["retryDelay"]).rstrip("s")))).isoformat()
+        except (KeyError, ValueError):
+            continue
+    return None
 
 
 class GenerativeBackend(Protocol):
@@ -97,7 +135,7 @@ class GeminiBackend:
 
 class LLMClient:
     def __init__(
-        self, api_key: str | None, model: str = "gemini-2.5-flash", timeout_s: int = 90,
+        self, api_key: str | None, model: str = "gemini-3.5-flash", timeout_s: int = 90,
         backend: GenerativeBackend | None = None, retries: int = 1,
     ) -> None:
         self.model = model
@@ -143,6 +181,10 @@ class LLMClient:
                 last_exc = exc
                 logger.exception("LLM call failed (attempt %d, model %s, %d slices, %d prompt chars)",
                                  attempt + 1, self.model, len(bundle.slices), usage["prompt_chars"])
+            wait = quota_wait(last_exc)
+            if wait == float("inf"):
+                logger.error("Daily quota for %s is used up; not retrying", self.model)
+                raise LLMQuotaError(self.model, quota_reset(last_exc)) from last_exc
             if attempt < self.retries:
-                time.sleep(1.5 * (attempt + 1))
+                time.sleep(wait if wait is not None else 1.5 * (attempt + 1))
         raise LLMError(f"{type(last_exc).__name__}: {str(last_exc)[:300]}") from last_exc
