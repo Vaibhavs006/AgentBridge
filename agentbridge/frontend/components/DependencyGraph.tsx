@@ -36,8 +36,10 @@ function layout(nodes: GraphNode[], edges: { source: string; target: string }[])
         const dy = pos[i].y - pos[j].y;
         const d2 = Math.max(dx * dx + dy * dy, 0.01);
         const f = (k * k) / d2;
-        disp[i].x += dx * f; disp[i].y += dy * f;
-        disp[j].x -= dx * f; disp[j].y -= dy * f;
+        disp[i].x += dx * f;
+        disp[i].y += dy * f;
+        disp[j].x -= dx * f;
+        disp[j].y -= dy * f;
       }
     }
     for (const [a, b] of links) {
@@ -45,12 +47,14 @@ function layout(nodes: GraphNode[], edges: { source: string; target: string }[])
       const dy = pos[a].y - pos[b].y;
       const d = Math.max(Math.sqrt(dx * dx + dy * dy), 0.01);
       const f = d / k;
-      disp[a].x -= dx * f; disp[a].y -= dy * f;
-      disp[b].x += dx * f; disp[b].y += dy * f;
+      disp[a].x -= dx * f;
+      disp[a].y -= dy * f;
+      disp[b].x += dx * f;
+      disp[b].y += dy * f;
     }
     for (let i = 0; i < n; i++) {
-      disp[i].x += (W / 2 - pos[i].x) * 0.02;
-      disp[i].y += (H / 2 - pos[i].y) * 0.02;
+      disp[i].x += (W / 2 - pos[i].x) * 0.25;
+      disp[i].y += (H / 2 - pos[i].y) * 0.4;
       const d = Math.max(Math.hypot(disp[i].x, disp[i].y), 0.01);
       pos[i].x = Math.min(W - 20, Math.max(20, pos[i].x + (disp[i].x / d) * Math.min(d, temp)));
       pos[i].y = Math.min(H - 20, Math.max(20, pos[i].y + (disp[i].y / d) * Math.min(d, temp)));
@@ -60,22 +64,49 @@ function layout(nodes: GraphNode[], edges: { source: string; target: string }[])
   return new Map(nodes.map((nd, i) => [nd.id, pos[i]]));
 }
 
-export function DependencyGraph({ nodes, edges, maxNodes = 120 }: Props) {
+export function DependencyGraph({ nodes, edges, maxNodes = 45 }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
 
   const { shown, shownEdges, positions, truncated } = useMemo(() => {
-    const ranked = [...nodes].sort(
-      (a, b) => Number(b.in_cycle) - Number(a.in_cycle) || b.fan_in + b.fan_out - (a.fan_in + a.fan_out),
-    );
-    // Hide isolated modules when the graph is big; they carry no dependency information.
-    const connected = nodes.length > 40 ? ranked.filter((n) => n.fan_in + n.fan_out > 0) : ranked;
-    const shown = connected.slice(0, maxNodes);
-    const ids = new Set(shown.map((n) => n.id));
-    const shownEdges = edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+    // Draw only the most connected files that link to each other; loose groups would just fill the corners.
+    const top = [...nodes].sort((a, b) => b.fan_in + b.fan_out - (a.fan_in + a.fan_out)).slice(0, maxNodes);
+    const ids = new Set(top.map((n) => n.id));
+    const links = edges.filter((e) => ids.has(e.source) && ids.has(e.target));
+    const near = new Map<string, string[]>();
+    for (const e of links) {
+      near.set(e.source, [...(near.get(e.source) ?? []), e.target]);
+      near.set(e.target, [...(near.get(e.target) ?? []), e.source]);
+    }
+    let largest = new Set<string>();
+    const seen = new Set<string>();
+    for (const n of top) {
+      if (seen.has(n.id)) continue;
+      const group = new Set([n.id]);
+      for (const x of group) for (const y of near.get(x) ?? []) group.add(y);
+      group.forEach((x) => seen.add(x));
+      if (group.size > largest.size) largest = group;
+    }
+    const shown = top.filter((n) => largest.has(n.id));
+    const shownEdges = links.filter((e) => largest.has(e.source));
     return { shown, shownEdges, positions: layout(shown, shownEdges), truncated: nodes.length - shown.length };
   }, [nodes, edges, maxNodes]);
 
-  if (nodes.length === 0) return <p className="text-sm text-zinc-500">No Python modules found.</p>;
+  // Labels go to the most used files first and are skipped where they would overlap another one.
+  const labelled = useMemo(() => {
+    const boxes: { x: number; y: number; w: number }[] = [];
+    const out = new Map<string, string>();
+    for (const n of [...shown].sort((a, b) => b.fan_in - a.fan_in)) {
+      const p = positions.get(n.id)!;
+      const name = (n.id.split("/").pop() ?? n.module).slice(0, 26);
+      const w = name.length * 6.2 + 16;
+      if (p.x + w > W || boxes.some((o) => Math.abs(o.y - p.y) < 13 && p.x < o.x + o.w && o.x < p.x + w)) continue;
+      boxes.push({ x: p.x, y: p.y, w });
+      out.set(n.id, name);
+    }
+    return out;
+  }, [shown, positions]);
+
+  if (nodes.length === 0) return <p className="text-sm text-muted">No connected files found.</p>;
 
   const neighbours = new Set<string>();
   if (selected) {
@@ -88,59 +119,79 @@ export function DependencyGraph({ nodes, edges, maxNodes = 120 }: Props) {
 
   return (
     <div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full rounded-md bg-zinc-50 dark:bg-zinc-950" role="img" aria-label="Module import graph">
-        <defs>
-          <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-            <path d="M 0 0 L 10 5 L 0 10 z" className="fill-zinc-400" />
-          </marker>
-        </defs>
-        {shownEdges.map((e, i) => {
-          const a = positions.get(e.source)!;
-          const b = positions.get(e.target)!;
-          const active = selected && (e.source === selected || e.target === selected);
-          return (
-            <line
-              key={i}
-              x1={a.x} y1={a.y} x2={b.x} y2={b.y}
-              markerEnd="url(#arrow)"
-              className={active ? "stroke-sky-500" : "stroke-zinc-300 dark:stroke-zinc-700"}
-              strokeWidth={active ? 1.6 : 0.8}
-              opacity={selected && !active ? 0.25 : 1}
-            />
-          );
-        })}
-        {shown.map((n) => {
-          const p = positions.get(n.id)!;
-          const r = 4 + Math.min(10, Math.sqrt(n.fan_in) * 2);
-          const fill = n.in_cycle ? "fill-red-500" : n.highly_coupled ? "fill-amber-500" : "fill-zinc-500";
-          const dim = selected && n.id !== selected && !neighbours.has(n.id);
-          const label = shown.length <= 40 || n.fan_in + n.fan_out >= 6 || n.id === selected;
-          return (
-            <g key={n.id} onClick={() => setSelected(n.id === selected ? null : n.id)} className="cursor-pointer" opacity={dim ? 0.3 : 1}>
-              <circle cx={p.x} cy={p.y} r={r} className={`${fill} stroke-white dark:stroke-zinc-950`} strokeWidth={1.5}>
-                <title>{`${n.module} (${n.id})\nfan-in ${n.fan_in}, fan-out ${n.fan_out}`}</title>
-              </circle>
-              {label && (
-                <text x={p.x + r + 2} y={p.y + 3} className="fill-zinc-700 text-[10px] dark:fill-zinc-300">
-                  {n.module.split(".").slice(-2).join(".")}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
-      <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-zinc-500">
-        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-red-500" /> in a circular import</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500" /> highly coupled</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-zinc-500" /> other</span>
-        <span>node size = fan-in · arrow = &quot;imports&quot; · click a node to highlight</span>
-        {truncated > 0 && <span>{truncated} isolated or low-degree modules hidden</span>}
+      <div className="overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="h-auto w-full min-w-[640px] rounded-lg bg-sunken"
+          role="img"
+          aria-label="Module import graph"
+        >
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" className="fill-muted" />
+            </marker>
+          </defs>
+          {shownEdges.map((e, i) => {
+            const a = positions.get(e.source)!;
+            const b = positions.get(e.target)!;
+            const active = selected && (e.source === selected || e.target === selected);
+            return (
+              <line
+                key={i}
+                x1={a.x}
+                y1={a.y}
+                x2={b.x}
+                y2={b.y}
+                markerEnd="url(#arrow)"
+                className={active ? "stroke-accent" : "stroke-line"}
+                strokeWidth={active ? 1.6 : 0.8}
+                opacity={selected && !active ? 0.25 : 1}
+              />
+            );
+          })}
+          {shown.map((n) => {
+            const p = positions.get(n.id)!;
+            const r = 4 + Math.min(10, Math.sqrt(n.fan_in) * 2);
+            const fill = n.in_cycle ? "fill-bad" : n.highly_coupled ? "fill-warn" : "fill-muted";
+            const dim = selected && n.id !== selected && !neighbours.has(n.id);
+            const label = labelled.get(n.id) ?? (n.id === selected ? n.id.split("/").pop() : null);
+            return (
+              <g key={n.id} onClick={() => setSelected(n.id === selected ? null : n.id)} className="cursor-pointer" opacity={dim ? 0.3 : 1}>
+                <circle cx={p.x} cy={p.y} r={r} className={`${fill} stroke-surface`} strokeWidth={1.5}>
+                  <title>{`${n.module} (${n.id})\nfan-in ${n.fan_in}, fan-out ${n.fan_out}`}</title>
+                </circle>
+                {label && (
+                  <text x={p.x + r + 2} y={p.y + 3} className="fill-ink text-[11px]">
+                    {label}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-muted">
+        <span className="flex items-center gap-1">
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-bad" /> part of an import loop
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-warn" /> connected to many files
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-muted" /> other
+        </span>
+        <span>Bigger dots are used by more files. Click a dot to see its connections.</span>
+        {truncated > 0 && (
+          <span>
+            Showing the {shown.length} most connected files; {truncated.toLocaleString()} others are hidden.
+          </span>
+        )}
       </div>
       {sel && (
         <p className="mt-2 text-sm">
-          <span className="font-mono">{sel.module}</span> — imported by {sel.fan_in}, imports {sel.fan_out}
-          {sel.in_cycle && " · part of a cycle"}
-          {sel.highly_coupled && " · highly coupled"}
+          <span className="font-mono text-xs break-all">{sel.id}</span> is used by {sel.fan_in} and uses {sel.fan_out} other files
+          {sel.in_cycle && " · part of an import loop"}
+          {sel.highly_coupled && " · connected to many files"}
         </p>
       )}
     </div>
