@@ -3,6 +3,7 @@
 Run:  uvicorn agentbridge.api.main:app --reload --port 8000
 """
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -13,7 +14,10 @@ from pydantic import BaseModel, Field, model_validator
 
 from agentbridge.config import Settings, get_settings
 from agentbridge.ingestion.repo_source import is_git_url
+from agentbridge.ml.labels import Label, add_labels, load_labels, load_sample
 from agentbridge.pipeline import build_playbook, run_analysis
+from agentbridge.recommendation.codegen import NotRecommended, generate_scaffold
+from agentbridge.recommendation.recommender import Playbook
 from agentbridge.storage import NotFound, Storage, new_id
 
 logger = logging.getLogger("agentbridge.api")
@@ -33,14 +37,21 @@ class AnalyzeRequest(BaseModel):
         return self
 
 
+class LabelRequest(BaseModel):
+    item_id: str
+    label: bool
+    reviewer: str = Field(min_length=1, max_length=60)
+    note: str = Field(default="", max_length=500)
+
+
 def _validate_source(source: str) -> None:
     if is_git_url(source):
         return
     p = Path(source).expanduser()
     if not p.is_absolute():
-        raise HTTPException(400, "Source must be a Git URL (https://..., git@...) or an absolute folder path")
+        raise HTTPException(400, "That doesn't look like a GitHub link or a full folder path. Try https://github.com/owner/project")
     if not p.is_dir():
-        raise HTTPException(400, f"Folder not found: {source}")
+        raise HTTPException(400, f"There is no folder at {source}")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -73,7 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             report = run_analysis(report_id, req.source, settings, storage)
             return {"id": report_id, "status": report.status, "error": report.error}
         # Persist a "running" stub before returning so GET /reports/{id} works immediately.
-        storage.save("reports", report_id, {"id": report_id, "source": req.source, "status": "running"})
+        storage.save("reports", report_id, {"id": report_id, "source": req.source, "status": "running", "stage": "download"})
         background.add_task(run_analysis, report_id, req.source, settings, storage)
         return {"id": report_id, "status": "running"}
 
@@ -104,6 +115,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return storage.load("playbooks", report_id)
         except NotFound:
             raise HTTPException(404, "Playbook not found; POST /playbook/{report_id} to create it") from None
+
+    @app.get("/scaffold/{report_id}")
+    def get_scaffold(report_id: str, function_id: str) -> dict:
+        """Starter agent code for one recommended function (returned as text, never written to disk)."""
+        try:
+            playbook = Playbook.model_validate(storage.load("playbooks", report_id))
+        except NotFound:
+            raise HTTPException(404, "Playbook not found; create it first") from None
+        entry = next((e for e in playbook.entries if e.function_id == function_id), None)
+        if entry is None:
+            raise HTTPException(404, "That function is not in the playbook")
+        try:
+            return generate_scaffold(entry, settings.gemini_model).model_dump()
+        except NotRecommended as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.get("/labelling")
+    def labelling(reviewer: str) -> dict:
+        """Next function for this person. Rule scores and LLM opinions are withheld to avoid bias."""
+        sample = load_sample(settings.labels_dir)
+        done = {lb.item_id for lb in load_labels(settings.labels_dir)
+                if lb.source == "human" and lb.reviewer == reviewer.strip()}
+        code_file = settings.data_dir / "labelling" / "code.json"
+        code = json.loads(code_file.read_text()) if code_file.is_file() else {}
+        item = next((i for i in sample if i.item_id not in done), None)
+        return {
+            "total": len(sample), "done": sum(i.item_id in done for i in sample),
+            "item": None if item is None else {
+                **item.model_dump(include={"item_id", "repo", "function_id", "language", "signature", "url"}),
+                "code": code.get(item.item_id),
+            },
+        }
+
+    @app.post("/labelling")
+    def save_label(req: LabelRequest) -> dict:
+        if req.item_id not in {i.item_id for i in load_sample(settings.labels_dir)}:
+            raise HTTPException(404, "That function is not in the sample")
+        note = " ".join(req.note.split())
+        add_labels(settings.labels_dir, [Label(item_id=req.item_id, label=req.label, source="human",
+                                               reviewer=req.reviewer.strip(), note=note)])
+        return {"saved": True}
 
     return app
 
