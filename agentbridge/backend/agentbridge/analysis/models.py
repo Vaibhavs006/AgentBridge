@@ -22,6 +22,7 @@ class FunctionInfo(BaseModel):
     qualname: str
     module: str
     file: str
+    language: str = "python"
     lineno: int                    # first line incl. decorators
     def_lineno: int                # line of the "def" keyword
     end_lineno: int
@@ -51,6 +52,7 @@ class ClassInfo(BaseModel):
 class ModuleInfo(BaseModel):
     module: str
     file: str
+    language: str = "python"
     is_package: bool = False
     loc: int = 0
     chars: int = 0
