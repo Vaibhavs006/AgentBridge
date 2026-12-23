@@ -49,6 +49,12 @@ SPECS: dict[str, Spec] = {
     "ruby": Spec("tree_sitter_ruby", _s("method singleton_method"),
                  _s("if elsif unless while until for when rescue conditional if_modifier unless_modifier while_modifier until_modifier"),
                  _s("class module"), _s("call")),
+    "php": Spec("tree_sitter_php", _s("function_definition method_declaration"),
+                _s("if_statement else_if_clause for_statement foreach_statement while_statement do_statement case_statement "
+                   "catch_clause conditional_expression match_conditional_expression"),
+                _s("class_declaration trait_declaration interface_declaration enum_declaration"),
+                _s("function_call_expression member_call_expression scoped_call_expression"), _s("namespace_use_clause"),
+                entry="language_php", separator="\\"),
 }
 GENERIC_LANGUAGES = frozenset(SPECS)
 
