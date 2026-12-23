@@ -1,10 +1,12 @@
 import { Suspense } from "react";
 
+import { PageLoading } from "@/components/ui";
+
 import PlaybookView from "./PlaybookView";
 
 export default function PlaybookPage({ params }: PageProps<"/reports/[id]/playbook">) {
   return (
-    <Suspense fallback={<p className="text-sm text-zinc-500">Loading playbook…</p>}>
+    <Suspense fallback={<PageLoading />}>
       <PlaybookView params={params} />
     </Suspense>
   );
