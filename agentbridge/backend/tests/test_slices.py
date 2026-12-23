@@ -56,5 +56,5 @@ def test_total_budget_omits_lowest_priority(sample_modules) -> None:
     infos, assessments, sources = _setup(sample_modules)
     bundle = SliceCollector(max_total_chars=1_000).collect(assessments, sources, infos)
     assert bundle.slice_chars <= 1_000
-    assert [s.function_id for s in bundle.slices] == ["sample_app/orders.py::OrderManager.process_order"]
-    assert bundle.omitted_candidates == ["sample_app/reports.py::generate_summary"]
+    assert [s.function_id for s in bundle.slices] == ["sample_app/reports.py::generate_summary"]   # text + LLM + naming
+    assert bundle.omitted_candidates == ["sample_app/orders.py::OrderManager.process_order"]
