@@ -24,9 +24,9 @@ DEFAULT_EXCLUDED_DIRS: frozenset[str] = frozenset(
 
 SOURCE_EXTENSIONS: dict[str, str] = {
     ".py": "python",
-    ".js": "javascript", ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".ts": "typescript", ".tsx": "typescript",
     ".java": "java", ".kt": "kotlin", ".scala": "scala", ".go": "go", ".rb": "ruby",
-    ".php": "php", ".cs": "csharp", ".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp",
+    ".php": "php", ".cs": "csharp", ".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hh": "cpp",
     ".rs": "rust", ".swift": "swift",
 }
 
