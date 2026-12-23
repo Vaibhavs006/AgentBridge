@@ -23,6 +23,7 @@ class CodeSlice(BaseModel):
     code: str
     chars: int
     truncated: bool = False
+    language: str = "python"
 
 
 class SliceBundle(BaseModel):
@@ -32,6 +33,29 @@ class SliceBundle(BaseModel):
     codebase_chars: int = 0          # all scanned Python source text
     slice_chars: int = 0             # verbatim code sent
     summary_chars: int = 0           # structural summary (derived, names only)
+
+    def batches(self, max_chars: int, max_batches: int) -> tuple[list["SliceBundle"], list[str]]:
+        """Split into request-sized bundles (highest-priority slices first).
+
+        Returns (batches, function ids left out because of max_batches).
+        """
+        groups: list[list[CodeSlice]] = []
+        used = 0
+        for sl in self.slices:
+            if not groups or used + sl.chars > max_chars:
+                groups.append([])
+                used = 0
+            groups[-1].append(sl)
+            used += sl.chars
+        left_out = [sl.function_id for g in groups[max_batches:] for sl in g]
+        out = [
+            SliceBundle(
+                slices=g, structure_summary=self.structure_summary, codebase_chars=self.codebase_chars,
+                slice_chars=sum(sl.chars for sl in g), summary_chars=self.summary_chars,
+            )
+            for g in groups[:max_batches]
+        ]
+        return out, left_out
 
     @property
     def pct_codebase_sent(self) -> float:
@@ -49,9 +73,9 @@ class SliceBundle(BaseModel):
 
 
 class SliceCollector:
-    def __init__(self, max_slice_chars: int = 6_000, max_total_chars: int = 60_000, max_summary_chars: int = 12_000) -> None:
+    def __init__(self, max_slice_chars: int = 6_000, max_total_chars: int | None = None, max_summary_chars: int = 12_000) -> None:
         self.max_slice_chars = max_slice_chars
-        self.max_total_chars = max_total_chars
+        self.max_total_chars = max_total_chars   # None: keep every candidate; requests are batched later
         self.max_summary_chars = max_summary_chars
 
     def extract(self, candidate: Assessment, source: str) -> CodeSlice:
@@ -63,12 +87,13 @@ class SliceCollector:
             kept = code[: self.max_slice_chars]
             kept = kept[: kept.rfind("\n")] if "\n" in kept else kept
             remaining = code[len(kept):].count("\n") + 1
-            code = f"{kept}\n    # ... [AgentBridge: truncated, {remaining} more lines]"
+            mark = "#" if candidate.language == "python" else "//"
+            code = f"{kept}\n    {mark} ... [AgentBridge: truncated, {remaining} more lines]"
             truncated = True
         return CodeSlice(
             function_id=candidate.function_id, file=candidate.file, lineno=candidate.lineno,
             end_lineno=candidate.end_lineno, signature=candidate.signature, code=code,
-            chars=len(code), truncated=truncated,
+            chars=len(code), truncated=truncated, language=candidate.language,
         )
 
     def structure_summary(self, modules: list[ModuleInfo]) -> str:
@@ -97,7 +122,7 @@ class SliceCollector:
                 logger.warning("No source for %s; skipping slice", cand.file)
                 continue
             sl = self.extract(cand, src)
-            if bundle.slice_chars + sl.chars > self.max_total_chars:
+            if self.max_total_chars is not None and bundle.slice_chars + sl.chars > self.max_total_chars:
                 bundle.omitted_candidates.append(cand.function_id)
                 continue
             bundle.slices.append(sl)
