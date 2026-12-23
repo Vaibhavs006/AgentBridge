@@ -1,0 +1,80 @@
+{
+ "date": "2026-12-23",
+ "label_source": "llm",
+ "reviewers": [
+  "gemini-3.5-flash"
+ ],
+ "meaning": "agreement with an LLM, not accuracy",
+ "functions": 118,
+ "suitable": 10,
+ "ties_dropped": 0,
+ "by_repository": {
+  "dgtlmoon/changedetection.io": [
+   0,
+   7
+  ],
+  "django-helpdesk/django-helpdesk": [
+   4,
+   20
+  ],
+  "documenso/documenso": [
+   1,
+   21
+  ],
+  "frappe/helpdesk": [
+   0,
+   5
+  ],
+  "httpie/cli": [
+   0,
+   13
+  ],
+  "invoice-x/invoice2data": [
+   3,
+   4
+  ],
+  "mealie-recipes/mealie": [
+   1,
+   20
+  ],
+  "paperless-ngx/paperless-ngx": [
+   1,
+   19
+  ],
+  "spring-projects/spring-petclinic": [
+   0,
+   9
+  ]
+ },
+ "reviewer_agreement": null,
+ "scores": {
+  "Rules (score >= 4)": {
+   "precision": 0.013,
+   "recall": 0.027,
+   "f1": 0.018,
+   "tp": 3,
+   "fp": 50,
+   "fn": 7,
+   "tn": 58
+  },
+  "Logistic regression": {
+   "precision": 0.033,
+   "recall": 0.089,
+   "f1": 0.048,
+   "tp": 4,
+   "fp": 30,
+   "fn": 6,
+   "tn": 78
+  },
+  "Random forest": {
+   "precision": 0.0,
+   "recall": 0.0,
+   "f1": 0.0,
+   "tp": 0,
+   "fp": 2,
+   "fn": 10,
+   "tn": 106
+  }
+ },
+ "model": "trained but NOT used: F1 0.048 (needs at least 0.5 and better than the rules)"
+}
