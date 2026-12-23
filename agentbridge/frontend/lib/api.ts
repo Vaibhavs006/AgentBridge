@@ -23,6 +23,9 @@ export type Assessment = {
   suggested_framework: string | null;
   framework_reason: string | null;
   explanation: string;
+  language?: string;
+  ml_probability?: number | null;
+  ml_factors?: string[];
 };
 
 export type FunctionRow = {
@@ -50,6 +53,7 @@ export type Report = {
   source_kind?: string | null;
   commit?: string | null;
   status: "running" | "completed" | "failed";
+  stage?: "download" | "read" | "score";
   error?: string | null;
   created_at?: string;
   completed_at?: string | null;
@@ -78,6 +82,9 @@ export type ReportListItem = {
   created_at?: string;
   stats?: Report["stats"];
   has_playbook: boolean;
+  ai_reviewed?: boolean;
+  suitable?: number;
+  confirmed?: boolean;
 };
 
 export type PlaybookEntry = {
@@ -103,6 +110,25 @@ export type PlaybookEntry = {
   confidence: number | null;
   llm_agrees_with_heuristic: boolean | null;
   slice_sent_to_llm: boolean;
+  language?: string;
+  reviewed_by?: string | null;
+  by_backup?: boolean;
+};
+
+export type Scaffold = { function_id: string; framework: string; filename: string; install: string; code: string };
+
+export type LabelTask = {
+  total: number;
+  done: number;
+  item: null | {
+    item_id: string;
+    repo: string;
+    function_id: string;
+    language: string;
+    signature: string;
+    url: string | null;
+    code: string | null;
+  };
 };
 
 export type Playbook = {
@@ -117,6 +143,8 @@ export type Playbook = {
   entries: PlaybookEntry[];
   framework_counts: Record<string, number>;
   llm_usage: Record<string, number | string | boolean>;
+  warnings?: string[];
+  quota_resets_at?: string | null;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -128,7 +156,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       cache: "no-store",
     });
   } catch {
-    throw new Error(`Cannot reach the AgentBridge API at ${API_URL}. Is the backend running?`);
+    throw new Error(`The AgentBridge server isn't answering at ${API_URL}. Start the backend, then try again.`);
   }
   if (!res.ok) {
     let detail = res.statusText;
@@ -147,10 +175,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<{ status: string; llm_configured: boolean; gemini_model: string; complexity_threshold: number }>("/health"),
-  analyze: (source: string) =>
-    request<{ id: string; status: string }>("/analyze", { method: "POST", body: JSON.stringify({ source }) }),
+  analyze: (source: string) => request<{ id: string; status: string }>("/analyze", { method: "POST", body: JSON.stringify({ source }) }),
   reports: () => request<ReportListItem[]>("/reports"),
   report: (id: string) => request<Report>(`/reports/${id}`),
   createPlaybook: (id: string) => request<Playbook>(`/playbook/${id}`, { method: "POST" }),
+  scaffold: (id: string, functionId: string) => request<Scaffold>(`/scaffold/${id}?function_id=${encodeURIComponent(functionId)}`),
+  labelTask: (reviewer: string) => request<LabelTask>(`/labelling?reviewer=${encodeURIComponent(reviewer)}`),
+  saveLabel: (body: { item_id: string; label: boolean; reviewer: string; note: string }) =>
+    request<{ saved: boolean }>("/labelling", { method: "POST", body: JSON.stringify(body) }),
   playbook: (id: string) => request<Playbook>(`/playbook/${id}`),
 };
