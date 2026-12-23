@@ -60,6 +60,7 @@ SPECS: dict[str, Spec] = {
                       "switch_expression_arm catch_clause conditional_expression"),
                    _s("class_declaration struct_declaration interface_declaration record_declaration"),
                    _s("invocation_expression"), _s("using_directive")),
+    "c": Spec("tree_sitter_c", _s("function_definition"), _s(_C_DECISIONS), imports=_s("preproc_include")),
 }
 GENERIC_LANGUAGES = frozenset(SPECS)
 
