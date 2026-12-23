@@ -55,6 +55,11 @@ SPECS: dict[str, Spec] = {
                 _s("class_declaration trait_declaration interface_declaration enum_declaration"),
                 _s("function_call_expression member_call_expression scoped_call_expression"), _s("namespace_use_clause"),
                 entry="language_php", separator="\\"),
+    "csharp": Spec("tree_sitter_c_sharp", _s("method_declaration constructor_declaration local_function_statement"),
+                   _s("if_statement for_statement foreach_statement while_statement do_statement switch_section "
+                      "switch_expression_arm catch_clause conditional_expression"),
+                   _s("class_declaration struct_declaration interface_declaration record_declaration"),
+                   _s("invocation_expression"), _s("using_directive")),
 }
 GENERIC_LANGUAGES = frozenset(SPECS)
 
