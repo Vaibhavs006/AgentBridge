@@ -15,6 +15,10 @@ refactoring steps to get there.
 ![Gemini](https://img.shields.io/badge/Gemini-LLM-4285F4?logo=google&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests-103%20passing-brightgreen)
 
+[![Watch the 24-second AgentBridge video](docs/images/video.jpg)](docs/agentbridge-demo.mp4)
+
+**[▶ Watch the 24-second video](docs/agentbridge-demo.mp4)**
+
 </div>
 
 ---
