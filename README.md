@@ -15,9 +15,9 @@ refactoring steps to get there.
 ![Gemini](https://img.shields.io/badge/Gemini-LLM-4285F4?logo=google&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests-103%20passing-brightgreen)
 
-[![Watch the 24-second AgentBridge video](docs/images/video.jpg)](docs/agentbridge-demo.mp4)
+![AgentBridge in 24 seconds: 1,436 functions read, 3 good fits found](docs/images/demo.gif)
 
-**[▶ Watch the 24-second video](docs/agentbridge-demo.mp4)**
+[Download the video with sound](https://github.com/Vaibhavs006/AgentBridge/raw/main/docs/agentbridge-demo.mp4) (24 seconds, 7 MB)
 
 </div>
 
